@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.7.9
+
+T3 0.1.11 → 0.1.13. Routine bump via the `/update-t3` skill; release notes were
+reviewed for changes to the add-on's CLI/API surfaces before running.
+
+
 ## 0.7.8
 
 New `environment_label` option (default "Home Assistant"): the name this
