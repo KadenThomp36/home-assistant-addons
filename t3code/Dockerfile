@@ -111,14 +111,16 @@ RUN t3 --version && claude --version
 # Tailscale for the optional tailnet access path: `tailscale serve` exposes the T3
 # server on the tailnet with T3's native pairing, coexisting with HA ingress. Runs
 # in kernel mode (tailscale0 via /dev/net/tun + NET_ADMIN, see config.yaml) so the
-# container can also dial out to the tailnet; userspace mode is the fallback. Late layer to preserve the
+# container can also dial out to the tailnet; userspace mode is the fallback.
+# dnsmasq-base provides the split resolver that sends *.ts.net to MagicDNS
+# (run.sh setup_split_dns). Late layer to preserve the
 # npm build cache. Gated on the tailscale_authkey option in run.sh.
 RUN curl -fsSL https://pkgs.tailscale.com/stable/debian/bookworm.noarmor.gpg \
         -o /usr/share/keyrings/tailscale-archive-keyring.gpg \
     && curl -fsSL https://pkgs.tailscale.com/stable/debian/bookworm.tailscale-keyring.list \
         -o /etc/apt/sources.list.d/tailscale.list \
     && apt-get update \
-    && apt-get install -y --no-install-recommends tailscale \
+    && apt-get install -y --no-install-recommends tailscale dnsmasq-base \
     && rm -rf /var/lib/apt/lists/*
 
 # Default T3 settings shipped with the add-on: forces the Claude provider and a
