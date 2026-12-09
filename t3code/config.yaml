@@ -1,7 +1,7 @@
 ---
 name: "T3 Code"
 description: "T3 Code's chat GUI (drives the Claude Code CLI) embedded in Home Assistant via ingress"
-version: "0.7.10"
+version: "0.7.11"
 slug: "t3code"
 init: false
 
@@ -31,6 +31,15 @@ panel_admin: true
 # never launched) as well as a crashed proxy, without any manual restart.
 watchdog: "http://[HOST]:[PORT:3773]/api/auth/session"
 
+# Kernel-mode Tailscale (since 0.7.11): a real tailscale0 interface so the T3
+# server and agent processes can dial other tailnet nodes and resolve *.ts.net
+# (linked T3 environments, cross-environment thread messages). Userspace mode
+# was inbound-only. Set tailscale_userspace: true to go back to it.
+privileged:
+  - NET_ADMIN
+devices:
+  - /dev/net/tun
+
 # Add-on configuration options
 options:
   environment_label: "Home Assistant"
@@ -39,6 +48,7 @@ options:
   claude_oauth_token: ""
   tailscale_authkey: ""
   tailscale_hostname: "t3code-ha"
+  tailscale_userspace: false
   persistent_apt_packages: []
   persistent_apk_packages: []
   persistent_npm_packages: []
@@ -60,6 +70,9 @@ schema:
   # https://<tailscale_hostname>.<your-tailnet>.ts.net. Leave empty for ingress-only.
   tailscale_authkey: str?
   tailscale_hostname: str?
+  # Fall back to userspace networking (no TUN). Inbound-only: other tailnet
+  # nodes can reach this add-on, but it can't reach them or resolve *.ts.net.
+  tailscale_userspace: bool?
   # Extra OS packages installed on every start. Debian/apt names since 0.5.0.
   persistent_apt_packages:
     - str

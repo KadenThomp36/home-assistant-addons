@@ -108,9 +108,10 @@ RUN NODE_ARCH="$(node -e 'console.log(process.arch)')" \
 # For t3 this also proves the glibc executable actually launches on this base.
 RUN t3 --version && claude --version
 
-# Tailscale (userspace-networking mode — no TUN/NET_ADMIN needed) for the optional
-# tailnet-only access path: `tailscale serve` exposes the T3 server on the tailnet
-# with T3's native pairing, coexisting with HA ingress. Late layer to preserve the
+# Tailscale for the optional tailnet access path: `tailscale serve` exposes the T3
+# server on the tailnet with T3's native pairing, coexisting with HA ingress. Runs
+# in kernel mode (tailscale0 via /dev/net/tun + NET_ADMIN, see config.yaml) so the
+# container can also dial out to the tailnet; userspace mode is the fallback. Late layer to preserve the
 # npm build cache. Gated on the tailscale_authkey option in run.sh.
 RUN curl -fsSL https://pkgs.tailscale.com/stable/debian/bookworm.noarmor.gpg \
         -o /usr/share/keyrings/tailscale-archive-keyring.gpg \

@@ -1,5 +1,29 @@
 # Changelog
 
+## 0.7.11
+
+**Security fix and outbound tailnet access.**
+
+- **The ingress proxy now only serves HA's Supervisor.** It injects a full-scope
+  bearer token, and it listened on `0.0.0.0:3773` with no source check. Because
+  tailscaled forwards inbound tailnet connections to local ports, anyone on the
+  tailnet could open `http://<tailscale_hostname>:3773` and get an authenticated
+  T3 session without pairing. The proxy now accepts only `172.30.32.2` (HA
+  ingress and the watchdog) and returns 403 to everything else, WebSockets
+  included. Tailnet clients keep using `https://<tailscale_hostname>` with T3
+  pairing, which is unchanged.
+- **Kernel-mode Tailscale.** The add-on now asks for `NET_ADMIN` and
+  `/dev/net/tun` and runs tailscaled with a real `tailscale0` interface and
+  MagicDNS. The T3 server and agents can now reach other tailnet nodes and resolve
+  `*.ts.net`: linking other T3 environments, sending to their threads, and
+  reaching tailnet services. In userspace mode this add-on was inbound-only
+  (`ENOTFOUND`).
+  - If MagicDNS ever breaks resolution of `supervisor`, the add-on turns tailnet
+    DNS off by itself and logs a warning.
+  - New option `tailscale_userspace` (default `false`) brings back the old
+    userspace mode. The add-on also falls back to it if `/dev/net/tun` is missing.
+  - Home Assistant lowers the add-on's security rating for the extra privilege.
+
 ## 0.7.10
 
 T3 0.1.13 → 0.1.15. Routine bump via the `/update-t3` skill; release notes were

@@ -63,8 +63,27 @@ Your own projects and their git history live under `/data/t3code` state; use
 | `persistent_apk_packages`  | `[]`               | Extra Alpine packages installed at every start.                    |
 | `persistent_npm_packages`  | `[]`               | Extra global npm packages installed at every start.                |
 
+| `tailscale_authkey`        | (empty)            | Join the tailnet and serve T3 at `https://<tailscale_hostname>`.   |
+| `tailscale_hostname`       | `t3code-ha`        | Tailnet machine name.                                              |
+| `tailscale_userspace`      | `false`            | Use userspace Tailscale (inbound-only) instead of kernel mode.     |
+
 `claude_model` / `claude_effort` seed the default only when no `settings.json` exists
 yet; after that, change models per-thread (or edit settings) in the T3 Code GUI.
+
+## Tailnet access
+
+With `tailscale_authkey` set, the add-on joins your tailnet and serves T3 over HTTPS
+at `https://<tailscale_hostname>.<tailnet>.ts.net`. Clients pair with a T3 pairing link.
+
+Tailscale runs in kernel mode: the add-on gets `NET_ADMIN` and `/dev/net/tun`, a real
+`tailscale0` interface and MagicDNS. That lets this T3 server reach *other* tailnet nodes
+too, for example to link another T3 environment or send to its threads. Set
+`tailscale_userspace: true` for the old userspace mode, where other nodes can reach the
+add-on but it can't reach them.
+
+The ingress port (3773) only answers Home Assistant's Supervisor (`172.30.32.2`). It
+returns 403 to anything else, including the tailnet, because it authenticates
+requests on the user's behalf.
 
 ## Privacy
 
