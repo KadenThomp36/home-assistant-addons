@@ -177,25 +177,45 @@ start_proxy() {
     PROXY_PID=$!
 }
 
-# Optional tailnet-only access. When tailscale_authkey is set, join the tailnet in
-# userspace-networking mode (no TUN/privileges) and `tailscale serve` the T3 server
-# over HTTPS. The tailnet client uses T3's native pairing; the ingress path is
-# unaffected (both proxy to the same loopback t3 serve).
+# Optional tailnet access. When tailscale_authkey is set, join the tailnet and
+# `tailscale serve` the T3 server over HTTPS. Tailnet clients use T3's native
+# pairing; the ingress path is unaffected (both proxy to the same loopback t3 serve).
+#
+# Kernel mode (default since 0.7.11) gives the container a real tailscale0 interface
+# plus MagicDNS, so the T3 server and agent processes can reach other tailnet nodes:
+# linking other T3 environments, messaging their threads, the provider hub. The
+# userspace fallback (tailscale_userspace: true, or no /dev/net/tun) is inbound-only:
+# nothing but tailscaled itself can dial out to the tailnet or resolve *.ts.net.
 start_tailscale() {
-    local authkey hostname
+    local authkey hostname mode
     authkey="$(bashio::config 'tailscale_authkey' '')"
     hostname="$(bashio::config 'tailscale_hostname' 't3code-ha')"
     if [ -z "${authkey}" ] || [ "${authkey}" = "null" ]; then
         bashio::log.info "Tailscale disabled (set tailscale_authkey to enable tailnet access)."
         return
     fi
+    mode="tun"
+    if bashio::config.true 'tailscale_userspace'; then
+        mode="userspace"
+    elif [ ! -c /dev/net/tun ]; then
+        bashio::log.warning "/dev/net/tun is missing; falling back to userspace Tailscale (inbound-only)."
+        mode="userspace"
+    fi
     mkdir -p /data/tailscale /var/run/tailscale
-    bashio::log.info "Starting tailscaled (userspace networking)..."
-    tailscaled \
-        --tun=userspace-networking \
-        --state=/data/tailscale/tailscaled.state \
-        --socket=/var/run/tailscale/tailscaled.sock \
-        >> /data/tailscale/tailscaled.log 2>&1 &
+    if [ "${mode}" = "tun" ]; then
+        bashio::log.info "Starting tailscaled (kernel networking, tailscale0)..."
+        tailscaled \
+            --state=/data/tailscale/tailscaled.state \
+            --socket=/var/run/tailscale/tailscaled.sock \
+            >> /data/tailscale/tailscaled.log 2>&1 &
+    else
+        bashio::log.info "Starting tailscaled (userspace networking)..."
+        tailscaled \
+            --tun=userspace-networking \
+            --state=/data/tailscale/tailscaled.state \
+            --socket=/var/run/tailscale/tailscaled.sock \
+            >> /data/tailscale/tailscaled.log 2>&1 &
+    fi
     TAILSCALED_PID=$!
     # Wait for the daemon socket.
     for _ in $(seq 1 30); do
@@ -203,14 +223,49 @@ start_tailscale() {
         sleep 0.5
     done
     bashio::log.info "Joining tailnet as '${hostname}'..."
-    if tailscale up --authkey="${authkey}" --hostname="${hostname}" --accept-dns=false; then
-        tailscale serve --bg --https=443 "http://127.0.0.1:${UPSTREAM_PORT}" || \
-            bashio::log.warning "tailscale serve failed; tailnet access unavailable."
-        local ts_url
-        ts_url="$(tailscale status --json 2>/dev/null | jq -r '.Self.DNSName // empty' | sed 's/\.$//')"
-        [ -n "${ts_url}" ] && bashio::log.info "Tailnet access: https://${ts_url}/ (pair a client with a T3 pairing link)."
+    local up_ok=false
+    if [ "${mode}" = "tun" ]; then
+        # MagicDNS on: tailscaled points /etc/resolv.conf at 100.100.100.100, which
+        # answers *.ts.net and forwards everything else to the original resolvers.
+        # netfilter off: the image has no iptables, and the only non-loopback
+        # listener is the ingress proxy, which rejects non-Supervisor sources.
+        tailscale up --authkey="${authkey}" --hostname="${hostname}" \
+            --accept-dns=true --netfilter-mode=off && up_ok=true
     else
+        tailscale up --authkey="${authkey}" --hostname="${hostname}" --accept-dns=false && up_ok=true
+    fi
+    if [ "${up_ok}" != "true" ]; then
         bashio::log.warning "tailscale up failed; continuing ingress-only."
+        return
+    fi
+    tailscale serve --bg --https=443 "http://127.0.0.1:${UPSTREAM_PORT}" || \
+        bashio::log.warning "tailscale serve failed; tailnet access unavailable."
+    local ts_url
+    ts_url="$(tailscale status --json 2>/dev/null | jq -r '.Self.DNSName // empty' | sed 's/\.$//')"
+    [ -n "${ts_url}" ] && bashio::log.info "Tailnet access: https://${ts_url}/ (pair a client with a T3 pairing link)."
+    if [ "${mode}" = "tun" ]; then
+        check_tailnet_dns "${ts_url}"
+    fi
+}
+
+# Guard the HA hostnames the add-on depends on (supervisor, homeassistant). If
+# MagicDNS breaks them, give up tailnet DNS rather than the Supervisor: tailnet
+# traffic by 100.x address keeps working, only *.ts.net names stop resolving.
+check_tailnet_dns() {
+    local ts_url="$1" ok=false
+    for _ in $(seq 1 10); do
+        getent hosts supervisor >/dev/null 2>&1 && { ok=true; break; }
+        sleep 0.5
+    done
+    if [ "${ok}" != "true" ]; then
+        bashio::log.warning "MagicDNS broke resolution of 'supervisor'; turning tailnet DNS off."
+        tailscale set --accept-dns=false || true
+        return
+    fi
+    if [ -n "${ts_url}" ] && getent hosts "${ts_url}" >/dev/null 2>&1; then
+        bashio::log.info "Tailnet outbound ready: MagicDNS resolves *.ts.net."
+    else
+        bashio::log.warning "MagicDNS didn't resolve ${ts_url:-this node}; outbound tailnet names may fail."
     fi
 }
 

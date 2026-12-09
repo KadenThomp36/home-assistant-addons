@@ -35,6 +35,24 @@ const UPSTREAM_PORT = Number(process.env.T3_UPSTREAM_PORT || 3774);
 const LISTEN_PORT = Number(process.env.T3_PROXY_PORT || 3773);
 const BEARER_FILE = process.env.T3_BEARER_FILE || "/data/t3code/.ingress-bearer";
 
+// Only HA's Supervisor may use this proxy. It is the ingress gateway and the
+// watchdog prober, and it always connects from 172.30.32.2 on the hassio network.
+// The proxy injects a full-scope bearer, so any other caller would get unpaired
+// full access. That includes the tailnet: tailscaled forwards inbound tailnet
+// connections to local ports (userspace mode via loopback, kernel mode via the
+// tailnet IP). Everyone else must use `tailscale serve` with T3's own pairing.
+const INGRESS_ALLOW = new Set(
+  String(process.env.T3_INGRESS_ALLOW || "172.30.32.2")
+    .split(",")
+    .map((a) => a.trim())
+    .filter(Boolean),
+);
+
+function fromIngress(req) {
+  const addr = String(req.socket.remoteAddress || "").replace(/^::ffff:/, "");
+  return INGRESS_ALLOW.has(addr);
+}
+
 function readBearer() {
   try {
     return fs.readFileSync(BEARER_FILE, "utf8").trim();
@@ -132,6 +150,11 @@ function upstreamPath(url, prefix) {
 }
 
 const server = http.createServer((creq, cres) => {
+  if (!fromIngress(creq)) {
+    cres.writeHead(403, { "content-type": "text/plain" });
+    cres.end("t3code ingress proxy: only Home Assistant ingress may connect here.\n");
+    return;
+  }
   const prefix = creq.headers["x-ingress-path"] || "";
   const path = upstreamPath(creq.url, prefix);
 
@@ -210,6 +233,10 @@ const server = http.createServer((creq, cres) => {
 
 // WebSocket upgrades: raw TCP splice to upstream with the session cookie injected.
 server.on("upgrade", (creq, csock, head) => {
+  if (!fromIngress(creq)) {
+    csock.end("HTTP/1.1 403 Forbidden\r\nconnection: close\r\ncontent-length: 0\r\n\r\n");
+    return;
+  }
   const prefix = creq.headers["x-ingress-path"] || "";
   const path = upstreamPath(creq.url, prefix);
 
@@ -236,6 +263,6 @@ server.on("upgrade", (creq, csock, head) => {
 server.listen(LISTEN_PORT, "0.0.0.0", () => {
   console.log(
     `[t3code-proxy] listening on 0.0.0.0:${LISTEN_PORT} -> ${UPSTREAM_HOST}:${UPSTREAM_PORT}` +
-      ` (bearer ${BEARER ? "loaded" : "MISSING"})`,
+      ` (bearer ${BEARER ? "loaded" : "MISSING"}; allowed: ${[...INGRESS_ALLOW].join(", ")})`,
   );
 });
