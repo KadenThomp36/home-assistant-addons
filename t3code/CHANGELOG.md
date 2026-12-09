@@ -1,5 +1,20 @@
 # Changelog
 
+## 0.7.12
+
+**Fixes HA hostname resolution broken by 0.7.11.** 0.7.11 let tailscaled take over
+`/etc/resolv.conf` (MagicDNS). Its forwarder doesn't go through Docker's embedded
+DNS, and it dropped the `local.hass.io` search domain. The result: `homeassistant`
+and add-on hostnames like `core-mosquitto` stopped resolving inside the add-on,
+and their `.local.hass.io` names all returned 172.30.32.1.
+
+Tailscale now runs with `--accept-dns=false`, and a local `dnsmasq` on
+127.0.0.53 splits lookups. Names under the tailnet's MagicDNS suffix go to
+100.100.100.100, and everything else goes to Docker's resolver (127.0.0.11)
+exactly as before. `resolv.conf` keeps Docker's `search local.hass.io` and
+options. If the split can't start or its self-check fails, the add-on keeps
+Docker DNS and logs a warning.
+
 ## 0.7.11
 
 **Security fix and outbound tailnet access.**

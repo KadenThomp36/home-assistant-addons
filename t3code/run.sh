@@ -225,12 +225,14 @@ start_tailscale() {
     bashio::log.info "Joining tailnet as '${hostname}'..."
     local up_ok=false
     if [ "${mode}" = "tun" ]; then
-        # MagicDNS on: tailscaled points /etc/resolv.conf at 100.100.100.100, which
-        # answers *.ts.net and forwards everything else to the original resolvers.
-        # netfilter off: the image has no iptables, and the only non-loopback
-        # listener is the ingress proxy, which rejects non-Supervisor sources.
+        # accept-dns off: letting tailscaled own /etc/resolv.conf broke HA names.
+        # Its forwarder doesn't go through Docker's embedded DNS, so every
+        # *.local.hass.io name came back as 172.30.32.1. setup_split_dns sends only
+        # tailnet names to MagicDNS instead. netfilter off: the image has no
+        # iptables, and the only non-loopback listener is the ingress proxy, which
+        # rejects non-Supervisor sources.
         tailscale up --authkey="${authkey}" --hostname="${hostname}" \
-            --accept-dns=true --netfilter-mode=off && up_ok=true
+            --accept-dns=false --netfilter-mode=off && up_ok=true
     else
         tailscale up --authkey="${authkey}" --hostname="${hostname}" --accept-dns=false && up_ok=true
     fi
@@ -244,28 +246,44 @@ start_tailscale() {
     ts_url="$(tailscale status --json 2>/dev/null | jq -r '.Self.DNSName // empty' | sed 's/\.$//')"
     [ -n "${ts_url}" ] && bashio::log.info "Tailnet access: https://${ts_url}/ (pair a client with a T3 pairing link)."
     if [ "${mode}" = "tun" ]; then
-        check_tailnet_dns "${ts_url}"
+        setup_split_dns "${ts_url}"
     fi
 }
 
-# Guard the HA hostnames the add-on depends on (supervisor, homeassistant). If
-# MagicDNS breaks them, give up tailnet DNS rather than the Supervisor: tailnet
-# traffic by 100.x address keeps working, only *.ts.net names stop resolving.
-check_tailnet_dns() {
-    local ts_url="$1" ok=false
-    for _ in $(seq 1 10); do
-        getent hosts supervisor >/dev/null 2>&1 && { ok=true; break; }
-        sleep 0.5
-    done
-    if [ "${ok}" != "true" ]; then
-        bashio::log.warning "MagicDNS broke resolution of 'supervisor'; turning tailnet DNS off."
-        tailscale set --accept-dns=false || true
+# Split DNS for kernel mode. Docker's embedded resolver (127.0.0.11, search
+# local.hass.io) keeps answering everything, which covers homeassistant, add-on
+# hostnames and the internet. Only the tailnet's MagicDNS suffix goes to
+# 100.100.100.100, which tailscaled serves even with accept-dns off. A local
+# dnsmasq on 127.0.0.53 does the split, because glibc can't route by domain.
+# If anything fails, the original resolv.conf stays in place: tailnet traffic
+# by 100.x address still works, only *.ts.net names won't resolve.
+setup_split_dns() {
+    local ts_url="$1" suffix orig
+    suffix="$(tailscale status --json 2>/dev/null \
+        | jq -r '.MagicDNSSuffix // .CurrentTailnet.MagicDNSSuffix // empty')"
+    [ -n "${suffix}" ] || suffix="ts.net"
+    if ! command -v dnsmasq >/dev/null 2>&1; then
+        bashio::log.warning "dnsmasq missing; tailnet names (*.${suffix}) won't resolve."
         return
     fi
-    if [ -n "${ts_url}" ] && getent hosts "${ts_url}" >/dev/null 2>&1; then
-        bashio::log.info "Tailnet outbound ready: MagicDNS resolves *.ts.net."
+    if ! dnsmasq --conf-file=/dev/null --listen-address=127.0.0.53 --bind-interfaces \
+        --port=53 --no-resolv --no-hosts --cache-size=1000 \
+        --server="/${suffix}/100.100.100.100" --server=127.0.0.11 \
+        --user=nobody --group=nogroup --pid-file=/var/run/dnsmasq.pid; then
+        bashio::log.warning "dnsmasq failed to start; tailnet names (*.${suffix}) won't resolve."
+        return
+    fi
+    # /etc/resolv.conf is a bind mount: rewrite it in place, never rename over it.
+    orig="$(cat /etc/resolv.conf)"
+    { printf 'nameserver 127.0.0.53\n'; printf '%s\n' "${orig}" | grep -v '^nameserver'; } > /tmp/resolv.split
+    cat /tmp/resolv.split > /etc/resolv.conf
+    if getent hosts homeassistant >/dev/null 2>&1 \
+        && { [ -z "${ts_url}" ] || getent hosts "${ts_url}" >/dev/null 2>&1; }; then
+        bashio::log.info "Split DNS ready: *.${suffix} via MagicDNS, everything else via Docker DNS."
     else
-        bashio::log.warning "MagicDNS didn't resolve ${ts_url:-this node}; outbound tailnet names may fail."
+        bashio::log.warning "Split DNS check failed; restoring Docker DNS (tailnet names won't resolve)."
+        printf '%s\n' "${orig}" > /etc/resolv.conf
+        kill "$(cat /var/run/dnsmasq.pid 2>/dev/null)" 2>/dev/null || true
     fi
 }
 
