@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.7.14
+
+T3 0.1.16 → 0.1.17. Routine bump via the `/update-t3` skill; release notes were
+reviewed for changes to the add-on's CLI/API surfaces before running.
+
+
 ## 0.7.13
 
 T3 0.1.15 → 0.1.16. Routine bump via the `/update-t3` skill; release notes were
